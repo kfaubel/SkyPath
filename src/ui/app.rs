@@ -4,6 +4,7 @@ use std::thread;
 use chrono::{Datelike, Days, FixedOffset, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Order, Pos2, RichText, Stroke, TextureHandle, TextureOptions};
 
+use crate::app_info::APP_VERSION;
 use crate::astro::time::{julian_date, utc_from_jd};
 use crate::astro::{
     compute_moon_ephemeris, compute_night_window, compute_object_ephemeris, sky_phase_label,
@@ -15,12 +16,14 @@ use crate::icon::egui_about_color_image;
 use crate::theme::{apply_egui_theme, apply_text_scale, sky_brightness_color, ChartPalette};
 use crate::updater::{check_github_release, UpdateStatus};
 
+use super::about_dialog::{render_post_upgrade_dialog, render_update_available_dialog};
 use super::format_time;
 use super::left_drawer::{
     render_left_drawer_overlay, render_left_tab_rail, LeftDrawerState, LeftTab,
 };
 use super::locations_dialog::LocationsDialogState;
 use super::object_table::{ideal_table_panel_width, render_object_table};
+use super::objects_drawer::ObjectsDrawerState;
 use super::sky_chart::render_sky_chart;
 
 struct LookupResponse {
@@ -41,8 +44,7 @@ pub struct SkyPathApp {
     calendar_view_month: u32,
     calendar_anchor: Pos2,
 
-    // Search & lookup state
-    search_query: String,
+    // Lookup status state
     status_message: Option<(String, bool)>,
     pending_lookups: usize,
     lookup_tx: Sender<LookupResponse>,
@@ -66,8 +68,11 @@ pub struct SkyPathApp {
     // UI state
     selected_target: Option<usize>,
     confirm_clear_open: bool,
+    update_dialog_open: bool,
+    upgraded_from_version: Option<String>,
     left_drawer: LeftDrawerState,
     locations_state: LocationsDialogState,
+    objects_state: ObjectsDrawerState,
     icon_texture: Option<TextureHandle>,
     last_red_mode: Option<bool>,
     last_text_scale: Option<f32>,
@@ -75,9 +80,19 @@ pub struct SkyPathApp {
 
 impl SkyPathApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let config = AppConfig::load();
+        let mut config = AppConfig::load();
         let catalog = EmbeddedCatalog::load();
         let online_cache = OnlineCache::load();
+
+        // Detect upgrade from a previously installed version (shows What's New once)
+        let upgraded_from_version = match config.last_seen_version.as_deref() {
+            Some(prev) if prev != APP_VERSION => Some(prev.to_string()),
+            _ => None,
+        };
+        if config.last_seen_version.as_deref() != Some(APP_VERSION) {
+            config.last_seen_version = Some(APP_VERSION.to_string());
+            config.save();
+        }
         let night_date = Local::now().date_naive();
 
         let (lookup_tx, lookup_rx) = mpsc::channel();
@@ -105,7 +120,6 @@ impl SkyPathApp {
             calendar_view_year: night_date.year(),
             calendar_view_month: night_date.month(),
             calendar_anchor: Pos2::new(110.0, 36.0),
-            search_query: String::new(),
             status_message: None,
             pending_lookups: 0,
             lookup_tx,
@@ -121,8 +135,11 @@ impl SkyPathApp {
             last_frame_instant: std::time::Instant::now(),
             selected_target: None,
             confirm_clear_open: false,
+            update_dialog_open: false,
+            upgraded_from_version,
             left_drawer: LeftDrawerState::default(),
             locations_state: LocationsDialogState::default(),
+            objects_state: ObjectsDrawerState::default(),
             icon_texture,
             last_red_mode: None,
             last_text_scale: None,
@@ -154,6 +171,9 @@ impl SkyPathApp {
 
     fn poll_update_results(&mut self) {
         while let Ok(status) = self.update_rx.try_recv() {
+            if matches!(status, UpdateStatus::UpdateAvailable { .. }) {
+                self.update_dialog_open = true;
+            }
             self.update_status = status;
         }
     }
@@ -442,10 +462,10 @@ impl SkyPathApp {
                                 RichText::new(format!("⬆ v{latest_version}"))
                                     .color(Color32::from_rgb(255, 215, 90)),
                             )
-                            .on_hover_text("New SkyPath release available — click for details")
+                            .on_hover_text("New SkyPath release available — click to see What's New")
                             .clicked()
                         {
-                            self.left_drawer.open(LeftTab::About);
+                            self.update_dialog_open = true;
                         }
                     }
                 });
@@ -489,6 +509,8 @@ impl SkyPathApp {
             _ => "December",
         };
 
+        let ts = self.config.options.text_scale.clamp(0.85, 1.60);
+        let cal_w = (232.0 * ts).round();
         let visuals = ctx.style().visuals.clone();
         let area_resp = egui::Area::new(egui::Id::new("calendar_date_picker_popup"))
             .order(Order::Foreground)
@@ -499,7 +521,10 @@ impl SkyPathApp {
                     .stroke(Stroke::new(1.2_f32, visuals.window_stroke.color))
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        // Month / Year header
+                        ui.set_min_width(cal_w);
+                        ui.set_max_width(cal_w);
+
+                        // Month / Year header (compact single row)
                         ui.horizontal(|ui| {
                             if ui.small_button("«").on_hover_text("Previous year").clicked() {
                                 self.calendar_view_year -= 1;
@@ -512,9 +537,14 @@ impl SkyPathApp {
                                     self.calendar_view_month -= 1;
                                 }
                             }
-                            ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                                ui.strong(format!("{} {}", month_name, self.calendar_view_year));
-                            });
+                            let title_w = (cal_w - 104.0 * ts.clamp(0.95, 1.25)).max(88.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(title_w, 20.0 * ts),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.strong(format!("{} {}", month_name, self.calendar_view_year));
+                                },
+                            );
                             if ui.small_button("▶").on_hover_text("Next month").clicked() {
                                 if self.calendar_view_month == 12 {
                                     self.calendar_view_month = 1;
@@ -528,7 +558,7 @@ impl SkyPathApp {
                             }
                         });
 
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
 
                         // Weekday headers + day grid
                         let first_day = NaiveDate::from_ymd_opt(
@@ -551,8 +581,10 @@ impl SkyPathApp {
                         .unwrap_or(first_day);
                         let days_in_month = (next_month_first - first_day).num_days() as u32;
 
+                        let cell_w = ((cal_w - 24.0) / 7.0).floor().max(24.0);
                         egui::Grid::new("calendar_days_grid")
                             .num_columns(7)
+                            .min_col_width(cell_w)
                             .spacing([4.0, 4.0])
                             .show(ui, |ui| {
                                 for wd in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] {
@@ -634,10 +666,85 @@ impl SkyPathApp {
         }
     }
 
-    fn render_side_panel(&mut self, ctx: &egui::Context, palette: &ChartPalette) {
+    fn import_resolved_batch(&mut self, objects: Vec<ResolvedObject>, replace: bool) {
+        if replace {
+            self.config.targets.clear();
+            self.ephemerides.clear();
+            self.selected_target = None;
+        }
+        let mut added = 0usize;
+        for obj in objects {
+            let duplicate = self.config.targets.iter().any(|t| {
+                t.name.eq_ignore_ascii_case(&obj.name)
+                    || ((t.ra_deg - obj.ra_deg).abs() < 0.017
+                        && (t.dec_deg - obj.dec_deg).abs() < 0.017)
+            });
+            if duplicate {
+                continue;
+            }
+            let color = self.config.next_color();
+            let target = TargetObject {
+                name: obj.name,
+                common_name: obj.common_name,
+                obj_type: obj.obj_type,
+                ra_deg: obj.ra_deg,
+                dec_deg: obj.dec_deg,
+                color,
+                visible: true,
+                source: obj.source,
+            };
+            let eff_horizon = self.config.effective_horizon();
+            let ephem = compute_object_ephemeris(
+                Equatorial {
+                    ra_deg: target.ra_deg,
+                    dec_deg: target.dec_deg,
+                },
+                &self.night,
+                self.config.lat_deg,
+                self.config.lon_deg,
+                0.0,
+                &eff_horizon,
+            );
+            self.config.targets.push(target);
+            self.ephemerides.push(ephem);
+            added += 1;
+        }
+        self.config.save();
+        self.status_message = Some((
+            format!("Loaded {} object{}", added, if added == 1 { "" } else { "s" }),
+            false,
+        ));
+    }
 
+    fn capture_window_state(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            let vp = i.viewport();
+            let minimized = vp.minimized.unwrap_or(false);
+            if minimized {
+                return;
+            }
+            let maximized = vp.maximized.unwrap_or(false);
+            self.config.window.maximized = maximized;
+            if !maximized {
+                if let Some(inner) = vp.inner_rect {
+                    let sz = inner.size();
+                    if sz.x >= 600.0 && sz.y >= 400.0 {
+                        self.config.window.width = Some(sz.x);
+                        self.config.window.height = Some(sz.y);
+                    }
+                }
+                if let Some(outer) = vp.outer_rect {
+                    if outer.min.x > -8000.0 && outer.min.y > -4000.0 {
+                        self.config.window.x = Some(outer.min.x);
+                        self.config.window.y = Some(outer.min.y);
+                    }
+                }
+            }
+        });
+    }
+
+    fn render_side_panel(&mut self, ctx: &egui::Context, palette: &ChartPalette) {
         let tz_secs = self.tz_secs();
-        let tz_abbrev = self.config.tz_abbrev(self.night_date);
         let scrubber_jd = self.scrubber_jd();
         let ideal_w = ideal_table_panel_width(&self.config.options);
 
@@ -660,141 +767,6 @@ impl SkyPathApp {
             .max_width(940.0)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.heading("Objects");
-                ui.add_space(2.0);
-
-                // Search & Add bar
-                let mut submit_now = false;
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("Enter DSO (M31, NGC 7000, Orion, Sh2-101)...")
-                            .desired_width((ui.available_width() - 115.0).max(110.0)),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        submit_now = true;
-                    }
-                    if ui.button("Add").clicked() {
-                        submit_now = true;
-                    }
-                    if ui
-                        .add_enabled(!self.config.targets.is_empty(), egui::Button::new("Clear"))
-                        .on_hover_text("Remove all deep sky objects")
-                        .clicked()
-                    {
-                        self.confirm_clear_open = true;
-                    }
-                });
-
-                if submit_now {
-                    let q = self.search_query.clone();
-                    self.search_query.clear();
-                    self.submit_query(&q, ctx);
-                }
-
-                // Live offline autocomplete dropdown
-                if !self.search_query.trim().is_empty() && !self.search_query.contains(',') {
-                    let suggestions = self.catalog.search(&self.search_query, 8);
-                    if !suggestions.is_empty() {
-                        let mut picked: Option<ResolvedObject> = None;
-                        egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::same(4))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                for entry in suggestions {
-                                    let label = if let Some(m) = entry.mag {
-                                        format!(
-                                            "{}  [{} • {} • mag {:.1}]",
-                                            entry.primary_label(),
-                                            entry.obj_type,
-                                            entry.constellation,
-                                            m
-                                        )
-                                    } else {
-                                        format!(
-                                            "{}  [{} • {}]",
-                                            entry.primary_label(),
-                                            entry.obj_type,
-                                            entry.constellation
-                                        )
-                                    };
-                                    if ui.selectable_label(false, label).clicked() {
-                                        picked = Some(ResolvedObject::from(entry));
-                                    }
-                                }
-                            });
-                        if let Some(obj) = picked {
-                            self.search_query.clear();
-                            self.add_resolved_object(obj);
-                        }
-                    } else if self.config.options.online_lookup_enabled {
-                        ui.label(
-                            RichText::new(
-                                "Not in offline catalog — press Enter or Add to query SIMBAD online.",
-                            )
-                            .small()
-                            .color(palette.subtle_text),
-                        );
-                    }
-                }
-
-                // Status message / spinner
-                if self.pending_lookups > 0 {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        if let Some((ref msg, _)) = self.status_message {
-                            ui.label(RichText::new(msg).small());
-                        }
-                    });
-                } else if let Some((ref msg, is_err)) = self.status_message {
-                    let col = if is_err {
-                        Color32::from_rgb(245, 110, 95)
-                    } else {
-                        palette.subtle_text
-                    };
-                    ui.label(RichText::new(msg).small().color(col));
-                }
-
-                ui.separator();
-
-                // Night twilight summary strip (includes EST/EDT/CST/CDT/MST/MDT/PST/PDT label)
-                let use_24h = self.config.options.use_24h_time;
-                let fmt_opt = |o: Option<chrono::DateTime<Utc>>| {
-                    o.map(|t| format_time(t, tz_secs, use_24h))
-                        .unwrap_or_else(|| "—".to_string())
-                };
-
-                egui::Frame::group(ui.style())
-                    .inner_margin(egui::Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Sunset: {}   Dark: {}–{}   Sunrise: {} ({})",
-                                    fmt_opt(self.night.sunset),
-                                    fmt_opt(self.night.astro_dusk),
-                                    fmt_opt(self.night.astro_dawn),
-                                    fmt_opt(self.night.sunrise),
-                                    tz_abbrev,
-                                ))
-                                .small(),
-                            )
-                            .on_hover_text(format!(
-                                "Civil twilight: {} – {} {}\nNautical twilight: {} – {} {}\nAstronomical darkness: {} – {} {}",
-                                fmt_opt(self.night.civil_dusk),
-                                fmt_opt(self.night.civil_dawn),
-                                tz_abbrev,
-                                fmt_opt(self.night.nautical_dusk),
-                                fmt_opt(self.night.nautical_dawn),
-                                tz_abbrev,
-                                fmt_opt(self.night.astro_dusk),
-                                fmt_opt(self.night.astro_dawn),
-                                tz_abbrev,
-                            ));
-                        });
-                    });
-
-                ui.add_space(4.0);
 
                 // Object Ephemeris Table (Moon pinned at top, followed by all DSOs)
                 let tbl_action = render_object_table(
@@ -812,18 +784,7 @@ impl SkyPathApp {
                     self.selected_target,
                 );
 
-                if let Some(rm) = tbl_action.remove_index {
-                    self.config.targets.remove(rm);
-                    self.ephemerides.remove(rm);
-                    if self.selected_target == Some(rm) {
-                        self.selected_target = None;
-                    } else if let Some(sel) = self.selected_target {
-                        if sel > rm {
-                            self.selected_target = Some(sel - 1);
-                        }
-                    }
-                    self.config.save();
-                } else if tbl_action.changed {
+                if tbl_action.changed {
                     self.config.save();
                 }
 
@@ -854,19 +815,6 @@ impl SkyPathApp {
                 self.last_frame_instant = std::time::Instant::now();
             }
 
-            if ui
-                .button("Midnight")
-                .on_hover_text("Jump to clock midnight (00:00)")
-                .clicked()
-            {
-                let span =
-                    (self.night.scrubber_end_jd - self.night.scrubber_start_jd).max(1e-6);
-                self.scrubber_frac =
-                    ((self.clock_midnight_jd() - self.night.scrubber_start_jd) / span)
-                        .clamp(0.0, 1.0);
-                self.playing = false;
-            }
-
             let start_lbl =
                 format_time(utc_from_jd(self.night.scrubber_start_jd), tz_secs, use_24h);
             let end_lbl = format_time(utc_from_jd(self.night.scrubber_end_jd), tz_secs, use_24h);
@@ -874,10 +822,27 @@ impl SkyPathApp {
             ui.label(RichText::new(start_lbl).small().color(palette.subtle_text));
 
             // Full sky-brightness gradient bar (Daytime -> Twilight -> Darkness -> Twilight -> Dawn)
-            let slider_w = (ui.available_width() - 285.0).max(90.0);
+            let fmt_opt = |o: Option<chrono::DateTime<Utc>>| {
+                o.map(|t| format_time(t, tz_secs, use_24h))
+                    .unwrap_or_else(|| "—".to_string())
+            };
+            let twil_tip = format!(
+                "Sunset: {}  •  Sunrise: {} ({})\nCivil twilight: {} – {}\nNautical twilight: {} – {}\nAstronomical darkness: {} – {}",
+                fmt_opt(self.night.sunset),
+                fmt_opt(self.night.sunrise),
+                tz_abbrev,
+                fmt_opt(self.night.civil_dusk),
+                fmt_opt(self.night.civil_dawn),
+                fmt_opt(self.night.nautical_dusk),
+                fmt_opt(self.night.nautical_dawn),
+                fmt_opt(self.night.astro_dusk),
+                fmt_opt(self.night.astro_dawn),
+            );
+            let slider_w = (ui.available_width() - 250.0).max(90.0);
             ui.vertical(|ui| {
-                let (bar_rect, _) =
+                let (bar_rect, bar_resp) =
                     ui.allocate_exact_size(egui::vec2(slider_w, 8.0), egui::Sense::hover());
+                bar_resp.on_hover_text(twil_tip);
                 let p = ui.painter();
                 let segs = 64usize;
                 let span =
@@ -943,11 +908,16 @@ impl SkyPathApp {
 }
 
 impl eframe::App for SkyPathApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.config.save();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.capture_window_state(ctx);
         self.poll_lookup_results();
         self.poll_update_results();
 
-        // Handle drag-and-drop of `.hrz` horizon files directly onto the window
+        // Handle drag-and-drop of `.hrz` horizon files or `.csv` object lists directly onto the window
         let dropped_paths: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -961,11 +931,15 @@ impl eframe::App for SkyPathApp {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if ext == "hrz" || ext == "txt" {
+            if ext == "csv" {
+                if let Some((objs, replace)) =
+                    self.objects_state.import_csv_path(&path, &self.catalog)
+                {
+                    self.import_resolved_batch(objs, replace);
+                }
+            } else if ext == "hrz" || ext == "txt" {
                 if self.left_drawer.active_tab == Some(LeftTab::Locations) {
-                    if self.locations_state.import_hrz_path(&path, &mut self.config) {
-                        self.recompute_all();
-                    }
+                    self.locations_state.import_hrz_path(&path);
                 } else if let Ok(text) = std::fs::read_to_string(&path) {
                     match crate::astro::parse_hrz(&text) {
                         Ok(profile) => {
@@ -1120,18 +1094,67 @@ impl eframe::App for SkyPathApp {
             }
         }
 
-        // Left slide-out drawer overlay (Locations / Options / About)
+        // Update Available dialog (auto-opens once when startup check finds a newer release)
+        render_update_available_dialog(ctx, &mut self.update_dialog_open, &self.update_status);
+
+        // One-time What's New dialog after upgrading to a newer version
+        render_post_upgrade_dialog(ctx, &mut self.upgraded_from_version);
+
+        // Left slide-out drawer overlay (Locations / Objects / Options / About)
         let drawer_action = render_left_drawer_overlay(
             ctx,
             &mut self.left_drawer,
             &mut self.locations_state,
+            &mut self.objects_state,
+            &self.catalog,
             &mut self.config,
             &self.online_cache,
             &self.update_status,
+            self.pending_lookups,
+            self.status_message.as_ref(),
+            &palette,
             self.icon_texture.as_ref(),
             rail_right,
             top_bar_bottom,
         );
+        if let Some(q) = drawer_action.submit_query {
+            self.submit_query(&q, ctx);
+        }
+        if let Some(obj) = drawer_action.picked_object {
+            self.add_resolved_object(obj);
+        }
+        if let Some((objs, replace)) = drawer_action.imported_objects {
+            self.import_resolved_batch(objs, replace);
+        }
+        if let Some((a, b)) = drawer_action.swap_object_indices {
+            if a < self.config.targets.len() && b < self.config.targets.len() {
+                self.config.targets.swap(a, b);
+                self.ephemerides.swap(a, b);
+                if self.selected_target == Some(a) {
+                    self.selected_target = Some(b);
+                } else if self.selected_target == Some(b) {
+                    self.selected_target = Some(a);
+                }
+                self.config.save();
+            }
+        }
+        if let Some(rm) = drawer_action.remove_object_index {
+            if rm < self.config.targets.len() {
+                self.config.targets.remove(rm);
+                self.ephemerides.remove(rm);
+                if self.selected_target == Some(rm) {
+                    self.selected_target = None;
+                } else if let Some(sel) = self.selected_target {
+                    if sel > rm {
+                        self.selected_target = Some(sel - 1);
+                    }
+                }
+                self.config.save();
+            }
+        }
+        if drawer_action.request_clear_all {
+            self.confirm_clear_open = true;
+        }
         if drawer_action.clear_online_cache {
             self.online_cache.entries.clear();
             self.online_cache.save();

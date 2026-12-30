@@ -20,6 +20,19 @@ struct FilePickResult {
     result: Result<Option<(String, HorizonProfile)>, String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct LocationDraft {
+    name: String,
+    lat: String,
+    lon: String,
+    tz_offset_hours: f32,
+    notes: String,
+    horizon_mode: HorizonEditMode,
+    uniform_alt_deg: f64,
+    grid_36: [f64; 36],
+    imported_exact: Option<HorizonProfile>,
+}
+
 pub struct LocationsDialogState {
     pub editing_index: Option<usize>,
     pub name_input: String,
@@ -36,6 +49,7 @@ pub struct LocationsDialogState {
     /// Preserves non-10° imported `.hrz` profiles unless user edits a grid cell.
     imported_exact: Option<HorizonProfile>,
     horizon_status: Option<String>,
+    baseline: Option<LocationDraft>,
 
     // Background native Windows file dialog channel
     file_pick_tx: Sender<FilePickResult>,
@@ -61,6 +75,7 @@ impl Default for LocationsDialogState {
             fill_all_deg: 10.0,
             imported_exact: None,
             horizon_status: None,
+            baseline: None,
             file_pick_tx: tx,
             file_pick_rx: rx,
             picking_file: false,
@@ -70,12 +85,65 @@ impl Default for LocationsDialogState {
 }
 
 impl LocationsDialogState {
+    fn current_draft(&self) -> LocationDraft {
+        LocationDraft {
+            name: self.name_input.clone(),
+            lat: self.lat_input.clone(),
+            lon: self.lon_input.clone(),
+            tz_offset_hours: self.tz_offset_hours,
+            notes: self.notes_input.clone(),
+            horizon_mode: self.horizon_mode,
+            uniform_alt_deg: self.uniform_alt_deg,
+            grid_36: self.grid_36,
+            imported_exact: self.imported_exact.clone(),
+        }
+    }
+
+    fn snapshot_baseline(&mut self) {
+        self.baseline = Some(self.current_draft());
+    }
+
+    fn restore_baseline(&mut self) {
+        if let Some(ref b) = self.baseline.clone() {
+            self.name_input = b.name.clone();
+            self.lat_input = b.lat.clone();
+            self.lon_input = b.lon.clone();
+            self.tz_offset_hours = b.tz_offset_hours;
+            self.notes_input = b.notes.clone();
+            self.horizon_mode = b.horizon_mode;
+            self.uniform_alt_deg = b.uniform_alt_deg;
+            self.grid_36 = b.grid_36;
+            self.imported_exact = b.imported_exact.clone();
+            self.horizon_status = None;
+            self.error_msg = None;
+        }
+    }
+
+    /// True if any field (including horizon mode/values or imported `.hrz`) differs from the baseline.
+    fn is_dirty(&self) -> bool {
+        match &self.baseline {
+            Some(b) => self.current_draft() != *b,
+            None => !self.name_input.trim().is_empty(),
+        }
+    }
+
+    /// True if Name and Lat/Lon are valid for saving.
+    fn is_valid(&self) -> bool {
+        if self.name_input.trim().is_empty() {
+            return false;
+        }
+        let Ok(lat_v) = self.lat_input.trim().parse::<f64>() else {
+            return false;
+        };
+        let Ok(lon_v) = self.lon_input.trim().parse::<f64>() else {
+            return false;
+        };
+        (-90.0..=90.0).contains(&lat_v) && (-180.0..=180.0).contains(&lon_v)
+    }
+
     pub fn prepare_for_open(&mut self, config: &AppConfig) {
-        if self.editing_index.is_none() && self.name_input.is_empty() {
-            self.lat_input = format!("{:.4}", config.lat_deg);
-            self.lon_input = format!("{:.4}", config.lon_deg);
-            self.tz_offset_hours = config.site_tz_offset_hours;
-            self.load_horizon_into_editor(&config.active_horizon);
+        if self.baseline.is_none() {
+            self.reset_form(config);
         }
         self.error_msg = None;
     }
@@ -124,7 +192,7 @@ impl LocationsDialogState {
         }
     }
 
-    pub fn import_hrz_path(&mut self, path: &PathBuf, config: &mut AppConfig) -> bool {
+    pub fn import_hrz_path(&mut self, path: &PathBuf) {
         match fs::read_to_string(path) {
             Ok(text) => match parse_hrz(&text) {
                 Ok(profile) => {
@@ -132,95 +200,29 @@ impl LocationsDialogState {
                         .file_name()
                         .map(|f| f.to_string_lossy().to_string())
                         .unwrap_or_else(|| "horizon.hrz".to_string());
-                    self.apply_imported_horizon(fname, profile, config)
+                    self.stage_imported_horizon(fname, profile);
                 }
                 Err(e) => {
                     self.error_msg = Some(e);
-                    false
                 }
             },
             Err(e) => {
                 self.error_msg = Some(format!("Could not read file: {e}"));
-                false
             }
         }
     }
 
-    /// Populate editor with an imported `.hrz` profile AND immediately persist it to the
-    /// edited location (or active location if not creating a brand-new named site).
-    /// Returns `true` if `config` was updated and saved.
-    fn apply_imported_horizon(
-        &mut self,
-        fname: String,
-        profile: HorizonProfile,
-        config: &mut AppConfig,
-    ) -> bool {
+    /// Stage an imported `.hrz` profile into the editor so Save & Cancel become active.
+    fn stage_imported_horizon(&mut self, fname: String, profile: HorizonProfile) {
         self.horizon_mode = HorizonEditMode::Custom36;
         self.grid_36 = profile.to_36_grid();
         let summary = profile.summary();
-        self.imported_exact = Some(profile.clone());
+        self.imported_exact = Some(profile);
         self.error_msg = None;
-
-        // 1. If editing an existing saved location, save directly into it
-        if let Some(ed_idx) = self.editing_index {
-            if let Some(loc) = config.saved_locations.get_mut(ed_idx) {
-                let loc_name = loc.name.clone();
-                loc.horizon = profile.clone();
-                if config.selected_location.as_deref() == Some(loc_name.as_str()) {
-                    config.active_horizon = profile;
-                }
-                config.save();
-                self.horizon_status = Some(format!(
-                    "Imported & saved {} to '{}' — {}",
-                    fname, loc_name, summary
-                ));
-                return true;
-            }
-        }
-
-        // 2. If user typed the name of an existing saved location, update & save it
-        let typed_name = self.name_input.trim().to_string();
-        if !typed_name.is_empty() {
-            if let Some(loc) = config
-                .saved_locations
-                .iter_mut()
-                .find(|l| l.name.eq_ignore_ascii_case(&typed_name))
-            {
-                let loc_name = loc.name.clone();
-                loc.horizon = profile.clone();
-                if config.selected_location.as_deref() == Some(loc_name.as_str()) {
-                    config.active_horizon = profile;
-                }
-                config.save();
-                self.horizon_status = Some(format!(
-                    "Imported & saved {} to '{}' — {}",
-                    fname, loc_name, summary
-                ));
-                return true;
-            }
-            // Brand-new unsaved observatory name in the form: keep in editor ready to create
-            self.horizon_status = Some(format!(
-                "Imported {} — {} (click Save to add new site)",
-                fname, summary
-            ));
-            return false;
-        }
-
-        // 3. Otherwise, apply & auto-save directly to the currently active location
-        config.active_horizon = profile.clone();
-        let mut saved_label = "active site".to_string();
-        if let Some(ref sel) = config.selected_location {
-            if let Some(loc) = config.saved_locations.iter_mut().find(|l| &l.name == sel) {
-                loc.horizon = profile;
-                saved_label = sel.clone();
-            }
-        }
-        config.save();
         self.horizon_status = Some(format!(
-            "Imported & saved {} to '{}' — {}",
-            fname, saved_label, summary
+            "Loaded {} — {} (click Save to apply)",
+            fname, summary
         ));
-        true
     }
 
     fn load_for_edit(&mut self, idx: usize, loc: &SavedLocation) {
@@ -232,6 +234,7 @@ impl LocationsDialogState {
         self.notes_input = loc.notes.clone();
         self.load_horizon_into_editor(&loc.horizon);
         self.error_msg = None;
+        self.snapshot_baseline();
     }
 
     fn reset_form(&mut self, config: &AppConfig) {
@@ -247,50 +250,15 @@ impl LocationsDialogState {
         self.imported_exact = None;
         self.horizon_status = None;
         self.error_msg = None;
+        self.snapshot_baseline();
     }
 
-    /// Returns true if the form has new or modified data ready to save.
-    fn has_changes_to_save(&self, config: &AppConfig) -> bool {
-        let name = self.name_input.trim();
-        if name.is_empty() {
-            return false;
-        }
-        let Ok(lat_v) = self.lat_input.trim().parse::<f64>() else {
-            return false;
-        };
-        let Ok(lon_v) = self.lon_input.trim().parse::<f64>() else {
-            return false;
-        };
-        if !(-90.0..=90.0).contains(&lat_v) || !(-180.0..=180.0).contains(&lon_v) {
-            return false;
-        }
-
-        if let Some(ed_idx) = self.editing_index {
-            if let Some(existing) = config.saved_locations.get(ed_idx) {
-                let cur_horizon = self.build_horizon_profile();
-                let changed = existing.name != name
-                    || (existing.lat_deg - lat_v).abs() > 1e-6
-                    || (existing.lon_deg - lon_v).abs() > 1e-6
-                    || (existing.tz_offset_hours - self.tz_offset_hours).abs() > 1e-3
-                    || existing.notes != self.notes_input.trim()
-                    || existing.horizon != cur_horizon;
-                return changed;
-            }
-        }
-
-        // Adding a new observatory with valid name & coordinates
-        true
-    }
-
-    pub fn poll_file_picker(&mut self, config: &mut AppConfig) -> bool {
-        let mut saved = false;
+    pub fn poll_file_picker(&mut self) {
         while let Ok(msg) = self.file_pick_rx.try_recv() {
             self.picking_file = false;
             match msg.result {
                 Ok(Some((fname, profile))) => {
-                    if self.apply_imported_horizon(fname, profile, config) {
-                        saved = true;
-                    }
+                    self.stage_imported_horizon(fname, profile);
                 }
                 Ok(None) => {} // User cancelled dialog
                 Err(e) => {
@@ -298,7 +266,6 @@ impl LocationsDialogState {
                 }
             }
         }
-        saved
     }
 
     fn launch_hrz_file_picker(&mut self, ctx: &egui::Context) {
@@ -467,11 +434,24 @@ pub fn render_locations_contents(
     ui.separator();
 
     // --- Add / Edit Observatory Form ---
-    let form_title = match state.editing_index {
-        Some(_) => "Edit Observatory",
-        None => "Add New Observatory",
-    };
-    ui.heading(form_title);
+    ui.horizontal(|ui| {
+        let form_title = match state.editing_index {
+            Some(_) => "Edit Observatory",
+            None => "Add New Observatory",
+        };
+        ui.heading(form_title);
+        if state.editing_index.is_some() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("+ New")
+                    .on_hover_text("Switch to adding a new observatory")
+                    .clicked()
+                {
+                    state.reset_form(config);
+                }
+            });
+        }
+    });
 
     egui::Grid::new("location_form_grid")
         .num_columns(2)
@@ -608,7 +588,7 @@ pub fn render_locations_contents(
                         if ui
                             .add_enabled(!state.picking_file, egui::Button::new(import_lbl))
                             .on_hover_text(
-                                "Import a N.I.N.A. / Stellarium .hrz horizon file (auto-saves immediately)",
+                                "Import a N.I.N.A. / Stellarium .hrz horizon file (click Save to apply)",
                             )
                             .clicked()
                         {
@@ -682,7 +662,9 @@ pub fn render_locations_contents(
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let can_save = state.has_changes_to_save(config);
+        let is_dirty = state.is_dirty();
+        let can_save = is_dirty && state.is_valid();
+
         if ui
             .add_enabled(can_save, egui::Button::new("Save"))
             .clicked()
@@ -719,6 +701,7 @@ pub fn render_locations_contents(
                                 action.recompute_needed = true;
                             }
                         }
+                        state.load_for_edit(ed_idx, &loc);
                     } else {
                         if let Some(existing) =
                             config.saved_locations.iter_mut().find(|l| l.name == name)
@@ -729,8 +712,8 @@ pub fn render_locations_contents(
                         }
                         config.apply_location(&loc);
                         action.recompute_needed = true;
+                        state.reset_form(config);
                     }
-                    state.reset_form(config);
                     action.config_changed = true;
                 }
             } else {
@@ -739,8 +722,12 @@ pub fn render_locations_contents(
             }
         }
 
-        if state.editing_index.is_some() && ui.button("Cancel Edit").clicked() {
-            state.reset_form(config);
+        if ui
+            .add_enabled(is_dirty, egui::Button::new("Cancel"))
+            .on_hover_text("Discard unsaved location changes")
+            .clicked()
+        {
+            state.restore_baseline();
         }
     });
 

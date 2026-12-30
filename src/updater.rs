@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::app_info::{APP_VERSION, LATEST_RELEASE_API, RELEASES_URL};
+use crate::app_info::{APP_VERSION, LATEST_RELEASE_API, RELEASES_URL, WHATS_NEW_RAW_URL};
 
 #[derive(Debug, Clone)]
 pub enum UpdateStatus {
@@ -11,6 +11,7 @@ pub enum UpdateStatus {
         latest_version: String,
         release_url: String,
         release_name: String,
+        notes_markdown: Option<String>,
     },
     NotPublishedYet,
     Error(String),
@@ -22,6 +23,8 @@ struct GithubRelease {
     html_url: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 /// Parse a semver-like version string (`"v1.2.3"` or `"1.2.3-beta"`) into `(major, minor, patch)`.
@@ -40,6 +43,22 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     match (parse_semver(latest), parse_semver(current)) {
         (Some(l), Some(c)) => l > c,
         _ => false,
+    }
+}
+
+/// Best-effort fetch of `WHATS_NEW.md` from GitHub raw content so update dialogs show rich notes.
+fn fetch_whats_new_markdown(agent: &ureq::Agent) -> Option<String> {
+    let resp = agent
+        .get(WHATS_NEW_RAW_URL)
+        .set("User-Agent", &format!("SkyPath/{APP_VERSION}"))
+        .call()
+        .ok()?;
+    let text = resp.into_string().ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -70,10 +89,19 @@ pub fn check_github_release() -> UpdateStatus {
                             .name
                             .filter(|n| !n.trim().is_empty())
                             .unwrap_or_else(|| format!("v{latest}"));
+
+                        // Prefer the unified WHATS_NEW.md from GitHub, falling back to the release body
+                        let notes_markdown = fetch_whats_new_markdown(&agent).or_else(|| {
+                            rel.body
+                                .map(|b| b.trim().to_string())
+                                .filter(|b| !b.is_empty())
+                        });
+
                         UpdateStatus::UpdateAvailable {
                             latest_version: latest,
                             release_url,
                             release_name,
+                            notes_markdown,
                         }
                     } else {
                         UpdateStatus::UpToDate

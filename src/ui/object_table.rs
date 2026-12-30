@@ -13,7 +13,6 @@ use crate::theme::ChartPalette;
 use super::{compass_dir, format_time};
 
 pub struct TableAction {
-    pub remove_index: Option<usize>,
     pub select_index: Option<usize>,
     pub changed: bool,
 }
@@ -21,10 +20,10 @@ pub struct TableAction {
 /// Compute the exact right-panel width needed so the object table opens with no horizontal scrollbar.
 pub fn ideal_table_panel_width(options: &DisplayOptions) -> f32 {
     let ts = options.text_scale.clamp(0.85, 1.60);
-    let mut cols = 4usize; // Show, Object, RA/Dec, Rise/Set
-    let mut sum = (48.0 * ts).round() // Show + color + delete tucked below
+    let mut cols = 4usize; // Color, Object, RA/Dec, Rise/Set
+    let mut sum = (38.0 * ts).round() // Color swatch / Moon icon
         + (126.0 * ts).round() // Object
-        + (94.0 * ts).round() // RA / Dec (compact fixed width)
+        + (108.0 * ts).round() // RA / Dec (compact fixed width, full SS")
         + if options.use_24h_time {
             (72.0 * ts).round()
         } else {
@@ -51,50 +50,6 @@ pub fn ideal_table_panel_width(options: &DisplayOptions) -> f32 {
     // Account for TableBuilder column separators/spacing + side panel inner margin & vertical scrollbar
     let spacing = (cols.saturating_sub(1) as f32) * 8.0;
     (sum + spacing + 34.0).clamp(320.0, 920.0)
-}
-
-/// Render a crisp vector trashcan icon button.
-fn trashcan_button(ui: &mut egui::Ui, base_color: Color32, hover_color: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-    let col = if resp.hovered() {
-        hover_color
-    } else {
-        base_color
-    };
-    let p = ui.painter();
-    let s = Stroke::new(1.25_f32, col);
-
-    let cx = rect.center().x;
-    let top = rect.top() + 2.0;
-
-    // Lid handle
-    p.line_segment(
-        [egui::pos2(cx - 2.0, top), egui::pos2(cx + 2.0, top)],
-        s,
-    );
-    // Lid bar
-    p.line_segment(
-        [egui::pos2(cx - 5.2, top + 2.2), egui::pos2(cx + 5.2, top + 2.2)],
-        s,
-    );
-    // Tapered bin body (left wall, bottom, right wall)
-    let b_top = top + 3.2;
-    let b_bot = rect.bottom() - 2.0;
-    p.line_segment([egui::pos2(cx - 4.2, b_top), egui::pos2(cx - 3.3, b_bot)], s);
-    p.line_segment([egui::pos2(cx - 3.3, b_bot), egui::pos2(cx + 3.3, b_bot)], s);
-    p.line_segment([egui::pos2(cx + 3.3, b_bot), egui::pos2(cx + 4.2, b_top)], s);
-    // Two subtle vertical ribs inside bin
-    let rib_stroke = Stroke::new(1.0_f32, col);
-    p.line_segment(
-        [egui::pos2(cx - 1.4, b_top + 1.5), egui::pos2(cx - 1.1, b_bot - 1.8)],
-        rib_stroke,
-    );
-    p.line_segment(
-        [egui::pos2(cx + 1.4, b_top + 1.5), egui::pos2(cx + 1.1, b_bot - 1.8)],
-        rib_stroke,
-    );
-
-    resp
 }
 
 fn render_rise_set_cell(
@@ -146,13 +101,12 @@ pub fn render_object_table(
     selected_target: Option<usize>,
 ) -> TableAction {
     let mut action = TableAction {
-        remove_index: None,
         select_index: None,
         changed: false,
     };
 
     let ts = options.text_scale.clamp(0.85, 1.60);
-    let row_h = (44.0 * ts).round();
+    let row_h = (40.0 * ts).round();
     let header_h = if options.show_col_moon_angle {
         (32.0 * ts).round()
     } else {
@@ -188,9 +142,9 @@ pub fn render_object_table(
                 .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::exact((48.0 * ts).round())) // Show + Color + Delete tucked below
+                .column(Column::exact((38.0 * ts).round())) // Color swatch / Moon icon
                 .column(Column::initial((126.0 * ts).round()).at_least((90.0 * ts).round())) // Object
-                .column(Column::exact((94.0 * ts).round())) // RA / Dec (stays compact)
+                .column(Column::exact((108.0 * ts).round())) // RA / Dec (stays compact, full SS")
                 .column(Column::exact(rise_set_w)); // Rise / Set
 
             if show_moon_angle {
@@ -209,7 +163,7 @@ pub fn render_object_table(
             table
                 .header(header_h, |mut header| {
                     header.col(|ui| {
-                        ui.strong("Show");
+                        ui.strong("Color");
                     });
                     header.col(|ui| {
                         ui.strong("Object");
@@ -253,26 +207,20 @@ pub fn render_object_table(
                 .body(|mut body| {
                     // --- Pinned Row 0: Moon (always at top of object list) ---
                     body.row(row_h, |mut row| {
-                        // Show + Moon icon
+                        // Moon icon
                         row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                if ui.checkbox(&mut options.show_moon_path, "").changed() {
-                                    action.changed = true;
-                                }
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(16.0, 16.0),
-                                    egui::Sense::hover(),
-                                );
-                                let p = ui.painter();
-                                let c = icon_rect.center();
-                                p.circle_filled(c, 6.2, palette.moon_color);
-                                p.circle_stroke(
-                                    c,
-                                    6.2,
-                                    Stroke::new(1.0_f32, palette.dome_border),
-                                );
-                            });
+                            let (icon_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(24.0, 18.0),
+                                egui::Sense::hover(),
+                            );
+                            let p = ui.painter();
+                            let c = icon_rect.center();
+                            p.circle_filled(c, 6.5, palette.moon_color);
+                            p.circle_stroke(
+                                c,
+                                6.5,
+                                Stroke::new(1.0_f32, palette.dome_border),
+                            );
                         });
 
                         // Object: Moon + phase/illum
@@ -401,37 +349,17 @@ pub fn render_object_table(
                         body.row(row_h, |mut row| {
                             row.set_selected(is_selected);
 
-                            // Col 0: Visibility checkbox + Color swatch on top, Delete '×' tucked neatly underneath
+                            // Col 0: Color swatch picker
                             row.col(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 3.0;
-                                        if ui.checkbox(&mut targets[idx].visible, "").changed() {
-                                            action.changed = true;
-                                        }
-                                        let mut srgb = Color32::from_rgb(
-                                            targets[idx].color[0],
-                                            targets[idx].color[1],
-                                            targets[idx].color[2],
-                                        );
-                                        if ui.color_edit_button_srgba(&mut srgb).changed() {
-                                            targets[idx].color = [srgb.r(), srgb.g(), srgb.b()];
-                                            action.changed = true;
-                                        }
-                                    });
-                                    let hover_col = if palette.night_vision {
-                                        Color32::from_rgb(255, 95, 70)
-                                    } else {
-                                        Color32::from_rgb(245, 110, 95)
-                                    };
-                                    if trashcan_button(ui, palette.subtle_text, hover_col)
-                                        .on_hover_text("Remove object")
-                                        .clicked()
-                                    {
-                                        action.remove_index = Some(idx);
-                                    }
-                                });
+                                let mut srgb = Color32::from_rgb(
+                                    targets[idx].color[0],
+                                    targets[idx].color[1],
+                                    targets[idx].color[2],
+                                );
+                                if ui.color_edit_button_srgba(&mut srgb).changed() {
+                                    targets[idx].color = [srgb.r(), srgb.g(), srgb.b()];
+                                    action.changed = true;
+                                }
                             });
 
                             let obj_col = palette.object_color(targets[idx].color);
@@ -610,7 +538,7 @@ pub fn render_object_table(
     if targets.is_empty() {
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Add deep sky objects above (e.g., M31, NGC 7000, Orion Nebula, Sh2-101).")
+            RichText::new("Open the Objects tab on the left edge to add targets or import a Telescopius CSV.")
                 .small()
                 .color(palette.subtle_text),
         );

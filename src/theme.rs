@@ -86,9 +86,9 @@ impl ChartPalette {
                 dome_border: Color32::from_rgb(165, 38, 38),
                 grid_ring: Color32::from_rgba_unmultiplied(165, 36, 36, 105),
                 meridian_line: Color32::from_rgba_unmultiplied(180, 40, 40, 120),
-                cardinal_text: Color32::from_rgb(245, 78, 60),
-                intercardinal_text: Color32::from_rgb(185, 56, 48),
-                subtle_text: Color32::from_rgb(170, 58, 50),
+                cardinal_text: Color32::from_rgb(252, 88, 68),
+                intercardinal_text: Color32::from_rgb(208, 68, 56),
+                subtle_text: Color32::from_rgb(198, 68, 56),
                 polaris_color: Color32::from_rgb(255, 110, 78),
                 moon_color: Color32::from_rgb(245, 95, 70),
                 moon_track: Color32::from_rgb(245, 95, 70),
@@ -102,9 +102,9 @@ impl ChartPalette {
                 dome_border: Color32::from_rgb(105, 132, 178),
                 grid_ring: Color32::from_rgba_unmultiplied(145, 175, 220, 85),
                 meridian_line: Color32::from_rgba_unmultiplied(165, 195, 235, 110),
-                cardinal_text: Color32::from_rgb(238, 245, 255),
-                intercardinal_text: Color32::from_rgb(168, 190, 225),
-                subtle_text: Color32::from_rgb(155, 178, 210),
+                cardinal_text: Color32::from_rgb(245, 250, 255),
+                intercardinal_text: Color32::from_rgb(192, 212, 240),
+                subtle_text: Color32::from_rgb(184, 204, 232),
                 polaris_color: Color32::from_rgb(255, 238, 150),
                 moon_color: Color32::WHITE,
                 moon_track: Color32::WHITE,
@@ -146,11 +146,12 @@ pub fn apply_egui_theme(ctx: &egui::Context, red_night_vision: bool) {
         let bg_panel = Color32::from_rgb(16, 4, 4);
         let bg_widget = Color32::from_rgb(28, 7, 7);
         let bg_hover = Color32::from_rgb(48, 12, 12);
-        let fg_red = Color32::from_rgb(220, 58, 46);
-        let fg_bright = Color32::from_rgb(252, 90, 68);
-        let stroke_red = Stroke::new(1.0_f32, Color32::from_rgb(115, 25, 25));
+        let fg_red = Color32::from_rgb(238, 72, 56);
+        let fg_bright = Color32::from_rgb(255, 102, 80);
+        let stroke_red = Stroke::new(1.0_f32, Color32::from_rgb(125, 28, 28));
 
         visuals.override_text_color = Some(fg_red);
+        visuals.hyperlink_color = Color32::from_rgb(255, 112, 82);
         visuals.panel_fill = bg_panel;
         visuals.window_fill = bg_panel;
         visuals.extreme_bg_color = bg_dark;
@@ -176,11 +177,21 @@ pub fn apply_egui_theme(ctx: &egui::Context, red_night_vision: bool) {
         visuals.selection.bg_fill = Color32::from_rgb(95, 20, 20);
         visuals.selection.stroke = Stroke::new(1.0_f32, fg_bright);
     } else {
+        let fg_text = Color32::from_rgb(228, 236, 248);
+        let fg_bright = Color32::from_rgb(246, 250, 255);
+
+        visuals.override_text_color = Some(fg_text);
+        visuals.hyperlink_color = Color32::from_rgb(122, 206, 255);
         visuals.panel_fill = Color32::from_rgb(15, 20, 31);
         visuals.window_fill = Color32::from_rgb(18, 24, 38);
         visuals.extreme_bg_color = Color32::from_rgb(10, 14, 23);
         visuals.faint_bg_color = Color32::from_rgb(20, 27, 42);
         visuals.selection.bg_fill = Color32::from_rgb(45, 90, 155);
+
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, fg_text);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, fg_text);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, fg_bright);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     }
     ctx.set_visuals(visuals);
 }

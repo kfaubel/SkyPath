@@ -1,0 +1,33 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "SkyPath (Release)",
+      "cargo": {
+        "args": ["build", "--release", "--bin=sky_path"],
+        "filter": {
+          "name": "sky_path",
+          "kind": "bin"
+        }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "SkyPath (Debug)",
+      "cargo": {
+        "args": ["build", "--bin=sky_path"],
+        "filter": {
+          "name": "sky_path",
+          "kind": "bin"
+        }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}

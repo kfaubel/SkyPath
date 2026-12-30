@@ -3,6 +3,7 @@ pub mod app;
 pub mod left_drawer;
 pub mod locations_dialog;
 pub mod object_table;
+pub mod objects_drawer;
 pub mod options_dialog;
 pub mod sky_chart;
 

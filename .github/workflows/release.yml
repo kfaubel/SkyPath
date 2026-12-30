@@ -32,10 +32,30 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Package Windows release artifacts
+      - name: Build Windows installer (Inno Setup)
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v" + ((Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value) }
+          $ver = $tag.TrimStart('v')
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found on runner"
+          }
+          & $iscc "/DMyAppVersion=$ver" "installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows portable artifacts & checksums
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v" + ((Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value) }
+          $ver = $tag.TrimStart('v')
           $dist = "dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
@@ -45,13 +65,16 @@ jobs:
           $stage = "$dist\SkyPath-$tag-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $exe "$stage\SkyPath.exe"
+          Copy-Item "WHATS_NEW.md" "$stage\WHATS_NEW.md"
           Copy-Item "README.md" "$stage\README.md"
           Copy-Item "LICENSE" "$stage\LICENSE"
 
           $zip = "$dist\SkyPath-$tag-windows-x64.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
 
+          $setup = "$dist\SkyPath-Setup-v$ver.exe"
           $hashes = @(
+            Get-FileHash $setup -Algorithm SHA256
             Get-FileHash "$dist\SkyPath.exe" -Algorithm SHA256
             Get-FileHash $zip -Algorithm SHA256
           ) | ForEach-Object { "$($_.Hash.ToLower())  $([System.IO.Path]::GetFileName($_.Path))" }
@@ -63,6 +86,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            dist/SkyPath-Setup-v*.exe
             dist/SkyPath.exe
             dist/SkyPath-*-windows-x64.zip
             dist/SHA256SUMS.txt

@@ -151,6 +151,16 @@ impl Default for DisplayOptions {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WindowState {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub lat_deg: f64,
@@ -164,6 +174,10 @@ pub struct AppConfig {
     pub options: DisplayOptions,
     pub targets: Vec<TargetObject>,
     pub next_color_idx: usize,
+    #[serde(default)]
+    pub window: WindowState,
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -251,6 +265,8 @@ impl Default for AppConfig {
                 },
             ],
             next_color_idx: 3,
+            window: WindowState::default(),
+            last_seen_version: None,
         }
     }
 }

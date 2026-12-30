@@ -1,3 +1,4 @@
+pub mod csv_io;
 pub mod embedded;
 
 use std::collections::HashMap;

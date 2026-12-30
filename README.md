@@ -76,7 +76,17 @@ cargo run --release
 
 # Build standalone Windows executable (target\release\sky_path.exe)
 cargo build --release
+
+# (Optional) Build the per-user Windows installer with Inno Setup 6
+iscc /DMyAppVersion=0.1.0 installer.iss
 ```
+
+### Installation (End Users)
+
+Download the latest release from the [GitHub Releases](https://github.com/kfaubel/SkyPath/releases) page:
+
+- **Windows Installer (`SkyPath-Setup-vX.Y.Z.exe`):** Installs per-user to `%LOCALAPPDATA%\Programs\SkyPath` (no admin prompt required), adds a Start Menu shortcut (and optional Desktop shortcut), and registers clean uninstall via Windows Settings.
+- **Portable (`SkyPath.exe` or `SkyPath-vX.Y.Z-windows-x64.zip`):** Single self-contained executable—run from anywhere with no installation required.
 
 ### Working in VS Code
 
@@ -119,7 +129,7 @@ SkyPath uses **GitHub Actions** (`.github/workflows/release.yml`) to automatical
    git push origin v0.2.0
    ```
 5. **Automated GitHub Release:**
-   - The `Release` workflow runs automatically on `windows-latest`, executes `cargo test`, builds `sky_path.exe` in release mode with the embedded Windows icon, packages `SkyPath-v0.2.0-windows-x64.zip` and `sky_path.exe` along with `SHA256SUMS.txt`, and publishes them to:
+   - The `Release` workflow runs automatically on `windows-latest`, executes `cargo test`, builds `sky_path.exe` in release mode with the embedded Windows icon, compiles the per-user Inno Setup installer (`SkyPath-Setup-v0.2.0.exe`), packages portable `SkyPath.exe` and `SkyPath-v0.2.0-windows-x64.zip` along with `SHA256SUMS.txt`, and publishes them to:
      `https://github.com/kfaubel/SkyPath/releases`
    - Existing installations of SkyPath automatically detect the new release via **About → Check for Updates** or on startup.
 
